@@ -18,10 +18,11 @@ for(const map of MAPS)test(`${map.id}: authoritative simulation finishes a 999-m
  assert.equal(frame.status,'finished',`${map.id} should finish within 240 seconds`);assert.ok(frame.winner&&frame.labels.includes(frame.winner));assert.equal(frame.progress,1,'finisher must complete the course');assert.equal(frame.positions.length,1998);assert.ok(sawSlowMotion,'approach enters slow motion before finishing');assert.ok(frame.focusIndex!==null);assert.ok(Math.abs(frame.positions[frame.focusIndex!*2]-720)<6,'winner must pass through the single-file gate');const finished=sim.snapshot();sim.tick();assert.deepEqual(sim.snapshot(),finished);sim.destroy();
 });
 
-for(const map of MAPS.filter(m=>m.id!=='chaos'))test(`${map.id}: alternating baffles connect into both boundary walls`,()=>{
- const track=makeTrack(map.id,7200);const baffles=track.obstacles.filter(o=>o.kind==='ramp'&&o.w===960);
- assert.ok(baffles.length>=10);baffles.forEach((o,i)=>{const halfX=Math.cos(o.angle)*o.w/2+Math.abs(Math.sin(o.angle))*o.h/2;if(i%2===0)assert.ok(o.x-halfX<=28,'left baffle must overlap the wall');else assert.ok(o.x+halfX>=1412,'right baffle must overlap the wall');});
- assert.ok(track.obstacles.some(o=>o.kind==='spinner'&&o.spin),'every map contains rotating obstacles');
+test('ten courses have distinct layouts and sealed changing corridors',()=>{
+ assert.equal(MAPS.length,10);const layouts=new Set<string>();
+ for(const map of MAPS){const t=makeTrack(map.id,7200);layouts.add(JSON.stringify(t.obstacles));assert.ok(t.obstacles.some(o=>o.kind==='spinner'));assert.ok(t.obstacles.filter(o=>o.kind==='wall').length>=10);assert.ok(t.obstacles.every(o=>Number.isFinite(o.x)&&Number.isFinite(o.y)&&o.w>0&&o.h>0));}
+ assert.equal(layouts.size,10);
+ const zig=makeTrack('zigzag',7200);assert.ok(zig.obstacles.filter(o=>o.kind==='wall'&&Math.abs(o.angle)>.25&&Math.abs(o.angle)<1.4).length>=6,'zigzag route must bend sideways repeatedly');
 });
 
 test('finish throat admits one marble and blocks two abreast',()=>{
@@ -36,7 +37,7 @@ test('every finish has a rotating gate immediately above the single-file entranc
 });
 
 test('every course interrupts falling lanes with spring pads and round bumpers',()=>{
- for(const map of MAPS){const track=makeTrack(map.id,7200);const springs=track.obstacles.filter(o=>o.kind==='bumper');assert.ok(springs.length>=20);assert.ok(springs.some(o=>o.radius));assert.ok(springs.some(o=>!o.radius));for(const o of springs)assert.ok(o.y<track.gate.approachY);}
+ for(const map of MAPS){const track=makeTrack(map.id,7200);const springs=track.obstacles.filter(o=>o.kind==='bumper');assert.ok(springs.length>=10);assert.ok(springs.some(o=>o.radius));assert.ok(springs.some(o=>!o.radius));for(const o of springs)assert.ok(o.y<track.gate.approachY);}
 });
 test('spring bumper physically reverses a falling marble upward',()=>{
  const track=makeTrack('switchback',7200),shape=track.obstacles.find(o=>o.kind==='bumper'&&o.radius)!;

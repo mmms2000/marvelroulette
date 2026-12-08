@@ -2,6 +2,7 @@ import { createIcons, Orbit, ExternalLink, Route, Check, Users, Plus, Shuffle, P
 const icons={Orbit,ExternalLink,Route,Check,Users,Plus,Shuffle,Play,RotateCcw,Monitor,MoveUpRight,Flag,Download,Trophy,CircleMinus,Maximize,Pause};
 import { activeLabels, defaults, MAPS, parseLabels, rangeLabels, type Config, type Frame, type MapId, type Result } from './core';
 import { Renderer } from './render';
+import {DisplayManager,currentDisplay,displayKey,popupFeatures,placePopup,askPopupFullscreen,enterDisplayFullscreen,enterGameFullscreen,controllerRoute,needsCompanion,settleDisplayDiscovery} from './display';
 import './style.css';
 const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 const escape=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
@@ -9,39 +10,94 @@ const icon=(name:string)=>`<i data-lucide="${name}"></i>`;
 function refreshIcons(){createIcons({icons,attrs:{'stroke-width':1.7}});}
 const isDisplay=location.pathname==='/display';
 const params=new URLSearchParams(location.search);const session=params.get('session')||crypto.randomUUID();
+const isRemote=!isDisplay&&params.get('controller')==='remote';
 if(!isDisplay){params.set('session',session);history.replaceState(null,'',`${location.pathname}?${params}`);}
 const channel=new BroadcastChannel(`marble-studio-${session}`);
+const displays=new DisplayManager();
 let config:Config=structuredClone(defaults),results:Result[]=[];
 try{const v=JSON.parse(localStorage.getItem('marble-config')||'null');if(v&&MAPS.some(m=>m.id===v.map)&&[3200,4800,7200,10800].includes(v.length)&&[0.5,1,2,3].includes(v.speed)&&Array.isArray(v.labels)&&v.labels.every((s:unknown)=>typeof s==='string')&&Array.isArray(v.excluded)&&v.excluded.every((s:unknown)=>typeof s==='string')){parseLabels(v.labels.join('\n'));config={...defaults,...v};if(!v.version)config.speed=2;if((v.version??0)<3)config.length=({3200:4800,4800:7200,7200:10800} as Record<number,number>)[config.length]??config.length;}const h=JSON.parse(localStorage.getItem('marble-history')||'[]');if(Array.isArray(h))results=h.filter(r=>r&&typeof r.label==='string'&&typeof r.round==='number'&&typeof r.elapsed==='number'&&MAPS.some(m=>m.id===r.map)).slice(0,1000);}catch{/* A malformed saved preference falls back to the default. */}
-let frame:Frame|null=null;let renderer:Renderer;let round=(results[0]?.round??0)+1;let worker:Worker;let popup:Window|null=null;let lastPopup=0,lastController=0,recordedRound=-1;let toastTimer:ReturnType<typeof setTimeout>;
-function persist(){try{localStorage.setItem('marble-config',JSON.stringify({...config,version:3}));localStorage.setItem('marble-history',JSON.stringify(results));}catch{toast('브라우저 저장 공간이 부족해 설정을 저장하지 못했어요.');}}
+let frame:Frame|null=null;let renderer:Renderer;let round=(results[0]?.round??0)+1;let worker:{postMessage:(message:unknown)=>void};let popup:Window|null=null;let lastPopup=0,lastController=0,recordedRound=-1;let toastTimer:ReturnType<typeof setTimeout>;
+function persist(){try{localStorage.setItem('marble-config',JSON.stringify({...config,version:3}));localStorage.setItem('marble-history',JSON.stringify(results));}catch{toast('브라우저 저장 공간이 부족해 설정을 저장하지 못했어요.');}if(isRemote)channel.postMessage({type:'control',command:{type:'settings',config}});}
 function toast(message:string){$('toast').textContent=message;$('toast').classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('visible'),4000);}
 function time(t:number){return `${String(Math.floor(t/60)).padStart(2,'0')}:${String(Math.floor(t%60)).padStart(2,'0')}`;}
 const stage=()=>`<div class="stage-head"><div><span class="live-dot"></span><span id="stageStatus">READY TO ROLL</span></div><div class="stage-actions"><span id="stageRound">ROUND ${String(round).padStart(2,'0')}</span><button class="icon-button" id="fullscreen" aria-label="게임 화면 전체 화면">${icon('maximize')}</button></div></div><canvas id="game" aria-label="구슬 레이스 게임 화면"></canvas><div class="stage-caption"><span id="trackTitle">SWITCHBACK</span><span id="trackMeta">LONG COURSE · 4,800 M</span></div><div class="countdown" id="countdown" hidden></div><div id="winnerOverlay" class="winner-overlay" hidden><div class="winner-card"><span class="eyebrow">THE WINNER IS</span><div class="winner-medal">${icon('trophy')}</div><strong id="winnerLabel"></strong><p id="winnerDescription"></p>${!isDisplay?`<button id="nextRound" class="button primary">${icon('circle-minus')} 우승 번호 제외하고 다음 경기</button>`:'<p class="display-hint">다음 경기를 기다리고 있어요</p>'}</div></div><div class="stage-bottom"><span id="stageParticipants">100 MARBLES</span><div class="stage-progress"><i id="progressBar"></i></div><span id="elapsed">00:00</span></div>`;
 if(isDisplay){
  document.title='MARBLE STUDIO — 게임 화면';document.body.classList.add('display-mode');$('app').innerHTML=`<header class="display-header"><a class="brand" aria-label="Marble Studio">${icon('orbit')} MARBLE<span>STUDIO</span></a><span id="connection">컨트롤러 연결 중</span></header><main class="display-stage">${stage()}</main><div id="toast" role="status"></div>`;
  renderer=new Renderer($('game'),config);refreshIcons();$('fullscreen').onclick=()=>fullscreen();
+ displays.preferred=params.get('screen')||'auto';
+ window.addEventListener('message',e=>{if(e.origin!==location.origin||e.source!==window.opener||e.data?.type!=='marble-fullscreen')return;displays.preferred=e.data.screen;void enterDisplayFullscreen(displays.target).catch(()=>{});});
+ void displays.restoreGranted().then(()=>{if(params.get('fullscreen')==='1')void enterDisplayFullscreen(displays.target).catch(()=>{});});
  channel.onmessage=e=>{const m=e.data;if(m.type==='state'){lastController=Date.now();if(m.config){config=m.config;renderer.setConfig(config);updateTrackText();}if(m.frame)receiveFrame(m.frame);$('connection').textContent='컨트롤러 연결됨';}};
  channel.postMessage({type:'hello'});setInterval(()=>{channel.postMessage({type:'heartbeat'});if(Date.now()-lastController>4000)$('connection').textContent='컨트롤러 연결 대기 · 메인 화면을 열어 주세요';},1000);
  document.addEventListener('keydown',e=>{if(e.code==='KeyF')fullscreen();});
 }else{
- $('app').innerHTML=`<header class="topbar"><a class="brand" href="/">${icon('orbit')} MARBLE<span>STUDIO</span><small>마블 룰렛</small></a><div class="top-right"><span class="connection"><i id="connectionDot"></i><span id="connection">게임 화면 미연결</span></span><button class="button secondary" id="openDisplay">${icon('external-link')} 게임 화면 띄우기</button></div></header>
+ $('app').innerHTML=`<header class="topbar"><a class="brand" href="/">${icon('orbit')} MARBLE<span>STUDIO</span><small>마블 룰렛</small></a><div class="top-right"><span class="connection"><i id="connectionDot"></i><span id="connection">게임 화면 미연결</span></span><button class="button secondary detect-button" id="detectDisplays" title="연결된 모니터 감지">${icon('monitor')} 화면 감지</button><select id="displayTarget" aria-label="게임용 디스플레이"><option value="auto">다른 모니터 자동 선택</option></select><button class="button secondary" id="openDisplay">${icon('external-link')} 게임 화면 띄우기</button></div></header>
  <main class="workspace"><aside class="controls"><div class="control-scroll"><div class="panel-heading"><div><span class="eyebrow">CONTROL ROOM</span><h1>오늘의 행운은<br/>누구에게?</h1></div><span class="orbit-decoration">◉</span></div>
- <section class="control-section"><div class="section-title"><h2>${icon('route')} 트랙 선택</h2><span>05 COURSES</span></div><div class="map-list">${MAPS.map((m,i)=>`<button class="map-card ${config.map===m.id?'selected':''}" data-map="${m.id}" title="${m.desc}"><span class="map-art art-${i}" style="--map-color:${m.color}"><svg viewBox="0 0 60 50" aria-hidden="true">${i===1?'<circle cx="15" cy="14" r="4"/><circle cx="40" cy="14" r="4"/><circle cx="27" cy="32" r="4"/><circle cx="50" cy="32" r="4"/>':i===2?'<path d="M10 13h25M22 1v25M34 37h25M46 25v25"/>':i===3?'<path d="M3 8h21v10h16v12h17M3 30h18v12h18"/>':i===4?'<path d="M4 5l28 12M24 33l30 12"/><circle cx="44" cy="12" r="5"/><circle cx="13" cy="37" r="5"/>':'<path d="M2 7l45 11M57 26L12 38M3 43l32 8"/>'}</svg></span><span class="map-copy"><strong>${m.name}</strong><small>${m.en}</small></span><span class="map-check">${icon('check')}</span></button>`).join('')}</div>
+ <section class="control-section"><div class="section-title"><h2>${icon('route')} 트랙 선택</h2><span>${String(MAPS.length).padStart(2,'0')} COURSES</span></div><div class="map-list">${MAPS.map((m,i)=>`<button class="map-card ${config.map===m.id?'selected':''}" data-map="${m.id}" title="${m.desc}"><span class="map-art art-${i}" style="--map-color:${m.color}"><svg viewBox="0 0 60 50" aria-hidden="true">${i===1?'<circle cx="15" cy="14" r="4"/><circle cx="40" cy="14" r="4"/><circle cx="27" cy="32" r="4"/><circle cx="50" cy="32" r="4"/>':i===2?'<path d="M10 13h25M22 1v25M34 37h25M46 25v25"/>':i===3?'<path d="M3 8h21v10h16v12h17M3 30h18v12h18"/>':i===4?'<path d="M4 5l28 12M24 33l30 12"/><circle cx="44" cy="12" r="5"/><circle cx="13" cy="37" r="5"/>':i===5?'<path d="M8 2h20L9 20h40L30 40h22"/>':i===6?'<path d="M6 3v38h17M54 3v38H37M30 8l12 14-12 14-12-14Z"/>':i===7?'<circle cx="17" cy="12" r="6"/><circle cx="43" cy="37" r="7"/><path d="m32 4 20 8M4 34l22 8"/>':i===8?'<path d="M8 3v35l22 9 22-9V3M30 3v25M20 12h20M20 30h20"/>':i===9?'<path d="M6 4l20 12L8 33M40 3v22M30 13h20M29 40h25"/><circle cx="40" cy="35" r="5"/>':'<path d="M2 7l45 11M57 26L12 38M3 43l32 8"/>'}</svg></span><span class="map-copy"><strong>${m.name}</strong><small>${m.en}</small></span><span class="map-check">${icon('check')}</span></button>`).join('')}</div>
  <div class="field-line"><label for="length">트랙 길이</label><select id="length"><option value="4800">롱 · 4,800</option><option value="7200">더 롱 · 7,200</option><option value="10800">울트라 롱 · 10,800</option></select></div></section>
  <section class="control-section participants-section"><div class="section-title"><h2>${icon('users')} 참가자 설정</h2><span class="count-badge" id="activeCount"></span></div><div class="tabs" role="tablist" aria-label="참가자 입력 방식"><button id="numberTab" class="active" role="tab" aria-selected="true">번호로 입력</button><button id="nameTab" role="tab" aria-selected="false">직접 입력</button></div><div id="numberFields"><div class="range-fields"><label>시작 번호<input id="startNumber" type="number" min="1" max="999" value="1"/></label><span>—</span><label>끝 번호<input id="endNumber" type="number" min="1" max="999" value="100"/></label><button id="applyRange" class="square-button" aria-label="번호 범위 적용">${icon('check')}</button></div><p class="field-help">최대 999개 구슬이 한 번에 출발해요.</p></div><div id="nameFields" hidden><textarea id="names" rows="4" placeholder="번호 또는 이름을 쉼표, 줄바꿈으로 구분해 주세요" aria-label="참가 번호 또는 이름"></textarea><button id="applyNames" class="button secondary full-width">참가자 적용</button></div>
  <div class="excluded-head"><label for="excludeInput">제외 번호 / 이름</label><button id="restoreAll" class="text-button">모두 복원</button></div><div class="exclude-field"><input id="excludeInput" placeholder="예: 7, 24, 88"/><button id="applyExclude" class="icon-button" aria-label="참가자 제외">${icon('plus')}</button></div><div id="excludedChips" class="chips"></div><label class="toggle-row"><span>다음 경기에서 우승자 자동 제외</span><input id="autoExclude" type="checkbox" role="switch"/><span class="switch"></span></label></section>
  <section class="control-section playback-section"><label class="toggle-row"><span>구슬 번호 표시</span><input id="showLabels" type="checkbox" role="switch"/><span class="switch"></span></label></section>
  </div><div class="footer-dock"><div class="footer-speed"><div class="field-line"><label for="speed">재생 속도</label><select id="speed"><option value="0.5">0.5× 느리게</option><option value="1">1× 천천히</option><option value="2">2× 기본 · 빠르게</option><option value="3">3× 아주 빠르게</option></select></div></div><div class="control-footer"><button id="shuffle" class="button secondary" title="출발 위치 섞기">${icon('shuffle')} 섞기</button><button id="start" class="button primary">${icon('play')} 경기 시작</button><button id="reset" class="icon-button" title="경기 초기화" aria-label="경기 초기화">${icon('rotate-ccw')}</button></div><p class="keyboard-hint"><kbd>Space</kbd> 시작 / 일시정지 <span>·</span> <kbd>F</kbd> 전체 화면</p></div></aside>
  <div class="main-area"><div class="preview-title"><div><span class="eyebrow">LIVE PREVIEW</span><h2>행운이 굴러가는 중<span>.</span></h2></div><span class="preview-tag">${icon('monitor')} 게임 화면 미리보기</span></div><section class="game-stage">${stage()}</section><div class="under-stage"><span>${icon('move-up-right')} 별도 게임 화면을 다른 모니터로 옮겨 보세요.</span><span>설정은 여기서, 레이스는 큰 화면에서.</span></div>
- <section class="history-section"><div class="history-heading"><h2>${icon('flag')} 추첨 기록 <span id="historyCount">0</span></h2><button id="export" class="text-button">${icon('download')} CSV 내보내기</button></div><div id="historyList"></div></section><footer class="app-footer"><span>MARBLE STUDIO</span><span>LET LUCK TAKE ITS COURSE.</span><span>최대 999명 · 5개의 트랙</span></footer></div></main><div id="toast" role="status" aria-live="polite"></div>`;
+ <section class="history-section"><div class="history-heading"><h2>${icon('flag')} 추첨 기록 <span id="historyCount">0</span></h2><button id="export" class="text-button">${icon('download')} CSV 내보내기</button></div><div id="historyList"></div></section><footer class="app-footer"><span>MARBLE STUDIO</span><span>LET LUCK TAKE ITS COURSE.</span><span>최대 999명 · ${MAPS.length}개의 트랙</span></footer></div></main><div id="toast" role="status" aria-live="polite"></div>`;
  renderer=new Renderer($('game'),config);refreshIcons();
- worker=new Worker(new URL('./physics.worker.ts',import.meta.url),{type:'module'});
- worker.onmessage=e=>{if(e.data.type==='frame'){receiveFrame(e.data.frame);channel.postMessage({type:'state',frame:e.data.frame});}};
- worker.onerror=()=>toast('물리 엔진을 실행할 수 없어요. 페이지를 새로고침해 주세요.');
- channel.onmessage=e=>{if(e.data.type==='hello'||e.data.type==='heartbeat'){lastPopup=Date.now();if(e.data.type==='hello')channel.postMessage({type:'state',config,frame});}};
- setInterval(()=>{const connected=Date.now()-lastPopup<3000;$('connection').textContent=connected?'게임 화면 연결됨':'게임 화면 미연결';$('connectionDot').classList.toggle('connected',connected);channel.postMessage({type:'state',frame});},1000);
- $('openDisplay').onclick=()=>{if(popup&&!popup.closed){popup.focus();return;}popup=window.open(`/display?session=${encodeURIComponent(session)}`,'marble-display-'+session,'popup=yes,width=1280,height=900');if(!popup)toast('팝업이 차단되었어요. 주소창에서 이 사이트의 팝업을 허용해 주세요.');};
+ if(isRemote){
+  worker={postMessage:command=>{if(Date.now()-lastController>4000){toast('게임 화면과 연결을 확인해 주세요.');return;}channel.postMessage({type:'control',command});}};
+  channel.onmessage=e=>{const m=e.data;if(m.type==='state'){
+   lastController=Date.now();if(m.config){config=m.config;renderer.setConfig(config);updateTrackText();updateControls();}
+   if(m.results){results=m.results;renderHistory();}if(m.frame){round=m.frame.round;receiveFrame(m.frame);}
+  }if(m.type==='history'){results=m.results;renderHistory();}};
+  channel.postMessage({type:'controller-hello'});
+  setInterval(()=>{channel.postMessage({type:'controller-heartbeat'});$('connection').textContent=Date.now()-lastController<4000?'게임 화면 연결됨':'게임 화면 연결 끊김';$('connectionDot').classList.toggle('connected',Date.now()-lastController<4000);},1000);
+ }else{
+  const engineWorker=new Worker(new URL('./physics.worker.ts',import.meta.url),{type:'module'});worker=engineWorker;
+  engineWorker.onmessage=e=>{if(e.data.type==='frame'){receiveFrame(e.data.frame);channel.postMessage({type:'state',frame:e.data.frame});}};
+  engineWorker.onerror=()=>toast('물리 엔진을 실행할 수 없어요. 페이지를 새로고침해 주세요.');
+  channel.onmessage=e=>{
+   const m=e.data;
+   if(['hello','heartbeat','controller-hello','controller-heartbeat'].includes(m.type)){
+    lastPopup=Date.now();if(m.type==='hello'||m.type==='controller-hello')channel.postMessage({type:'state',config,frame,results});
+   }
+   if(m.type==='control'){
+    const command=m.command;
+    if(command.type==='settings'||command.type==='init'){
+     const visualChanged=command.type==='init'||config.map!==command.config.map||config.length!==command.config.length||config.showLabels!==command.config.showLabels;config=command.config;if(command.type==='init'){round=command.round;frame=null;}
+     if(visualChanged)renderer.setConfig(config);updateTrackText();updateControls();persist();if(visualChanged)channel.postMessage({type:'state',config});
+    }
+    if(command.type==='speed'){config.speed=command.speed;persist();}
+    if(command.type!=='settings')engineWorker.postMessage(command);
+   }
+  };
+  setInterval(()=>{const connected=Date.now()-lastPopup<3000;$('connection').textContent=connected?'게임 화면 연결됨':'게임 화면 미연결';$('connectionDot').classList.toggle('connected',connected);channel.postMessage({type:'state',frame});},1000);
+  window.addEventListener('message',e=>{if(e.origin!==location.origin||e.source!==popup||e.data?.type!=='marble-fullscreen')return;displays.preferred=e.data.screen;void enterGameFullscreen(document.querySelector('.game-stage')!,displays.target).catch(()=>{});});
+ }
+ const updateDisplays=()=>{
+  const select=$('displayTarget') as HTMLSelectElement;
+  select.innerHTML='<option value="auto">다른 모니터 자동 선택</option>'+displays.screens.map((s,i)=>`<option value="${escape(displayKey(s))}">${escape(s.label||`디스플레이 ${i+1}`)} · ${s.width}×${s.height}${s.isInternal?' (내장)':''}</option>`).join('');
+  select.value=displays.screens.some(s=>displayKey(s)===displays.preferred)?displays.preferred:'auto';
+  $('detectDisplays').title=displays.screens.length?`${displays.screens.length}개 화면 감지됨`:'연결된 모니터 감지';
+ };
+ displays.onChange=updateDisplays;updateDisplays();void displays.restoreGranted();
+ $('displayTarget').onchange=()=>displays.setPreferred(($('displayTarget') as HTMLSelectElement).value);
+ $('detectDisplays').onclick=async()=>{
+  if(!displays.supported){toast('이 브라우저에서는 화면 자동 감지를 지원하지 않아요. 게임 창을 원하는 화면으로 옮겨 주세요.');return;}
+  try{const result=await settleDisplayDiscovery(displays.detect(),6000);if(result)toast(`${displays.screens.length}개 화면을 감지했어요. 게임용 디스플레이를 선택할 수 있어요.`);else toast('브라우저의 화면 감지 권한을 확인해 주세요. 기다리지 않고 게임 창을 열 수도 있어요.');}
+  catch{toast('화면 감지 권한을 허용하면 다른 모니터에 자동으로 배치할 수 있어요. 수동으로 창을 옮겨도 사용할 수 있어요.');}
+ };
+ $('openDisplay').onclick=()=>{
+  if(isRemote&&window.opener&&!window.opener.closed){window.opener.focus();askPopupFullscreen(window.opener,displays.target);return;}
+  const current=displays.details?.currentScreen??currentDisplay(),target=displays.target;
+  // Fullscreen must be requested synchronously from THIS click, before any
+  // popup or awaited permission check consumes transient user activation.
+  const entering=enterGameFullscreen(document.querySelector('.game-stage')!,target);
+  if(needsCompanion(current,target,displays.screens.length)){
+   popup=window.open(controllerRoute(session),'marble-controller-'+session,popupFeatures(current,false));
+   if(popup)placePopup(popup,current);
+   else void entering.then(()=>document.exitFullscreen()).then(()=>toast('컨트롤러 창이 차단되었어요. 이 사이트의 팝업을 허용해 주세요.')).catch(()=>{});
+  }
+  void entering.catch(()=>toast('전체 화면 전환을 허용하는 브라우저에서 다시 눌러 주세요.'));
+ };
  document.querySelectorAll<HTMLButtonElement>('[data-map]').forEach(b=>b.onclick=()=>{if(locked())return;config.map=b.dataset.map as MapId;rebuild();});
  $('length').onchange=()=>{config.length=Number(($('length') as HTMLSelectElement).value);rebuild();};
  $('speed').onchange=()=>{config.speed=Number(($('speed') as HTMLSelectElement).value);worker.postMessage({type:'speed',speed:config.speed});persist();};
@@ -56,10 +112,10 @@ if(isDisplay){
  $('shuffle').onclick=()=>{if(!locked()){rebuild();toast('출발 위치를 새롭게 섞었어요.');}};
  $('start').onclick=start;$('reset').onclick=()=>rebuild();$('nextRound').onclick=()=>next(true);$('fullscreen').onclick=()=>fullscreen();
  $('export').onclick=()=>{if(!results.length){toast('아직 내보낼 추첨 기록이 없어요.');return;}const cell=(s:string)=>`"${s.replace(/^[=+@-]/,"'$&").replace(/"/g,'""')}"`;const csv='\uFEFF회차,우승자,트랙,경기시간(초),추첨일시\n'+results.map(r=>[String(r.round),r.label,MAPS.find(m=>m.id===r.map)!.name,r.elapsed.toFixed(2),r.at].map(cell).join(',')).join('\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8;'}));a.download='marble-results.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);};
- document.addEventListener('keydown',e=>{if((e.target as HTMLElement).matches('input,textarea,select,button'))return;if(e.code==='Space'){e.preventDefault();start();}if(e.code==='KeyF')fullscreen();});
+ document.addEventListener('keydown',e=>{if((e.target as HTMLElement).matches('input,textarea,select')||((e.target as HTMLElement).matches('button')&&!document.fullscreenElement))return;if(e.code==='Space'){e.preventDefault();start();}if(e.code==='KeyF')fullscreen();});
  const numeric=config.labels.every(s=>/^\d+$/.test(s));
  if(numeric){($('startNumber') as HTMLInputElement).value=config.labels[0];($('endNumber') as HTMLInputElement).value=config.labels[config.labels.length-1];}else setTab(true);
- renderHistory();rebuild();
+ renderHistory();if(isRemote){renderer.setConfig(config);updateTrackText();updateControls();}else rebuild();
 }
 function setTab(names:boolean){$('numberFields').hidden=names;$('nameFields').hidden=!names;$('nameTab').classList.toggle('active',names);$('numberTab').classList.toggle('active',!names);$('nameTab').setAttribute('aria-selected',String(names));$('numberTab').setAttribute('aria-selected',String(!names));if(names)($('names') as HTMLTextAreaElement).value=config.labels.join(', ');}
 function locked(){return frame?.status==='running'||frame?.status==='countdown'||frame?.status==='paused';}
@@ -97,11 +153,16 @@ function receiveFrame(nextFrame:Frame){
  $('countdown').hidden=frame.status!=='countdown'&&frame.status!=='paused';$('countdown').textContent=frame.status==='paused'?'PAUSED':String(frame.countdown);
  $('winnerOverlay').hidden=frame.status!=='finished';
  if(frame.winner){$('winnerLabel').textContent=frame.winner;$('winnerDescription').textContent=`${frame.round}번째 경기 · ${time(frame.elapsed)} 만에 결승선 통과`;
-  if(!isDisplay&&recordedRound!==frame.round){recordedRound=frame.round;results.unshift({label:frame.winner,round:frame.round,elapsed:frame.elapsed,map:config.map,at:new Date().toISOString()});results=results.slice(0,1000);persist();renderHistory();}}
+  if(!isDisplay&&!isRemote&&recordedRound!==frame.round){recordedRound=frame.round;results.unshift({label:frame.winner,round:frame.round,elapsed:frame.elapsed,map:config.map,at:new Date().toISOString()});results=results.slice(0,1000);persist();renderHistory();channel.postMessage({type:'history',results});}}
  if(changed&&!isDisplay)updateControls();
 }
 function renderHistory(){
  $('historyCount').textContent=String(results.length);
  $('historyList').innerHTML=results.length?`<div class="history-table"><div class="history-row table-head"><span>회차</span><span>우승 번호 / 이름</span><span>트랙</span><span>경기 시간</span></div>${results.slice(0,6).map(r=>`<div class="history-row"><span class="round-cell">${String(r.round).padStart(2,'0')}</span><strong><span class="winner-dot"></span>${escape(r.label)}</strong><span>${MAPS.find(m=>m.id===r.map)?.name??''}</span><span class="mono">${time(r.elapsed)}</span></div>`).join('')}</div>`:`<div class="empty-history"><span>${icon('trophy')}</span><div><strong>첫 번째 행운의 주인공을 기다려요</strong><p>경기가 끝나면 우승 번호가 여기에 기록됩니다.</p></div><span class="empty-dashes">— — —</span></div>`;refreshIcons();
 }
-function fullscreen(){const el=isDisplay?document.documentElement:document.querySelector('.game-stage')!;if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});else el.requestFullscreen().catch(()=>toast('이 브라우저에서는 전체 화면을 지원하지 않아요.'));}
+function fullscreen(){
+ if(document.fullscreenElement){void document.exitFullscreen().catch(()=>{});return;}
+ if(isRemote&&window.opener&&!window.opener.closed){window.opener.focus();askPopupFullscreen(window.opener,displays.target);return;}
+ const element=isDisplay?document.documentElement:document.querySelector('.game-stage')!;
+ void enterGameFullscreen(element,displays.target).catch(()=>toast('이 브라우저에서는 전체 화면을 사용할 수 없어요.'));
+}

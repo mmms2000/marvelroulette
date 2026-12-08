@@ -1,4 +1,5 @@
-export type MapId = 'switchback' | 'pinball' | 'orbit' | 'cascade' | 'chaos';
+import {buildCourse} from './courses';
+export type MapId = 'switchback' | 'pinball' | 'orbit' | 'cascade' | 'chaos' | 'zigzag' | 'labyrinth' | 'rebound' | 'twinfall' | 'gauntlet';
 export interface Config { map: MapId; length: number; speed: number; labels: string[]; excluded: string[]; autoExclude: boolean; showLabels: boolean }
 export interface Obstacle { x:number; y:number; w:number; h:number; angle:number; radius?:number; spin?:number; kind:'wall'|'ramp'|'pin'|'spinner'|'bumper' }
 export const MARBLE_RADIUS=9;
@@ -16,7 +17,12 @@ export const MAPS = [
  {id:'pinball',name:'핀볼 가든',en:'PINBALL GARDEN',desc:'수많은 범퍼 사이를 튕기는 예측 불가 레이스',color:'#b5a0ff'},
  {id:'orbit',name:'오비트',en:'ORBIT',desc:'회전하는 풍차를 통과하는 아슬아슬한 순간',color:'#ffbb7b'},
  {id:'cascade',name:'캐스케이드',en:'CASCADE',desc:'계단처럼 흐르는 긴 폭포 코스',color:'#79d9ed'},
- {id:'chaos',name:'카오스 믹스',en:'CHAOS MIX',desc:'사선 핀·원형 범퍼·십자 회전 게이트가 이어지는 롱 핀볼',color:'#fa96b7'}
+ {id:'chaos',name:'카오스 믹스',en:'CHAOS MIX',desc:'사선 핀·원형 범퍼·십자 회전 게이트가 이어지는 롱 핀볼',color:'#fa96b7'},
+ {id:'zigzag',name:'지그재그 협곡',en:'ZIGZAG CANYON',desc:'좌우로 크게 꺾이는 좁은 협곡과 교차 장애물',color:'#f6d66f'},
+ {id:'labyrinth',name:'미로 분기점',en:'LABYRINTH',desc:'다이아몬드 섬과 갈림길, 매번 달라지는 합류 순위',color:'#acb7ff'},
+ {id:'rebound',name:'리바운드 러시',en:'REBOUND RUSH',desc:'경사 바운스 패드와 대형 범퍼가 이어지는 반등 코스',color:'#6fe5c5'},
+ {id:'twinfall',name:'트윈 폴스',en:'TWIN FALLS',desc:'두 갈래 낙하 레인이 갈라지고 합쳐지는 추월전',color:'#73baff'},
+ {id:'gauntlet',name:'익스트림 건틀릿',en:'EXTREME GAUNTLET',desc:'좁은 목과 핀밭, 회전·분기·지그재그가 섞인 최상급 코스',color:'#ff897a'}
 ] as const;
 export const defaults:Config = {map:'switchback',length:7200,speed:2,labels:Array.from({length:100},(_,i)=>String(i+1)),excluded:[],autoExclude:true,showLabels:true};
 export function rangeLabels(start:number,end:number):string[]{
@@ -39,7 +45,6 @@ export function shuffled<T>(items:T[]):T[]{
 export function makeTrack(id:MapId,height:number):Track{
  const width=1440,finish=height-180; const obstacles:Obstacle[]=[];
  const rect=(x:number,y:number,w:number,h:number,angle=0,kind:Obstacle['kind']='ramp',spin?:number)=>obstacles.push({x,y,w,h,angle,kind,spin});
- const pin=(x:number,y:number,radius:number)=>obstacles.push({x,y,w:radius*2,h:radius*2,angle:0,radius,kind:'pin'});
  rect(14,height/2,28,height,0,'wall');rect(width-14,height/2,28,height,0,'wall');rect(width/2,-20,width,30,0,'wall');
  if(id==='chaos'){
   // Reference-inspired narrow pinball tower: layered gates, pegs and crosses.
@@ -93,34 +98,7 @@ export function makeTrack(id:MapId,height:number):Track{
   // Three rotating crosses feed the final single-file rotating gate.
   cross(560,finish-650,175,-.026);cross(880,finish-650,175,.026);
   cross(720,finish-440,180,-.029);
- }else for(let row=0,y=880;y<finish-1250;y+=360,row++){
-  const type=id;
-  const left=row%2===0;
-  // These baffles extend through the boundary walls: no marble-sized edge gaps.
-  // Every course alternates the open lane, so the outside edge is never a shortcut.
-  rect(left?390:1050,y+100,960,24,left?0.32:-0.32);
-  // Wall-anchored spring pads interrupt the outside falling lane. Round
-  // bumpers split the remaining opening and rebound marbles back into play.
-  rect(left?1290:150,y+285,360,24,left?-0.35:0.35,'bumper');
-  obstacles.push({x:left?1000:440,y:y+290,w:72,h:72,angle:0,radius:36,kind:'bumper'});
-  if(type==='switchback'){
-   rect(left?1120:320,y+120,330,23,0.4,'spinner',left?0.012:-0.012);
-   pin(left?1020:420,y-70,38);
-  }
-  if(type==='pinball'){
-   for(let col=0;col<7;col++)pin(160+col*178+(row%2?40:0),y-95,24+(col%3)*5);
-   rect(left?1120:320,y+130,270,24,0.5,'spinner',left?-0.015:0.015);
-  }
-  if(type==='orbit'){
-   rect(left?1110:330,y+95,390,26,0.3,'spinner',left?0.019:-0.019);
-   rect(720,y-100,280,22,0.8,'spinner',left?-0.013:0.013);
-  }
-  if(type==='cascade'){
-   rect(left?1080:360,y-70,240,22,left?-0.3:0.3);
-   rect(left?1150:290,y+155,260,24,0.2,'spinner',left?0.011:-0.011);
-   pin(720,y-100,32);
-  }
- }
+ }else buildCourse(id,finish,obstacles);
 
  // A sealed funnel feeds a single-file throat. Its 26px width admits one
  // 18px marble, but is narrower than two diameters (36px).
