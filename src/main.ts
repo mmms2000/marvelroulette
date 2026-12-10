@@ -2,7 +2,7 @@ import { createIcons, Orbit, ExternalLink, Route, Check, Users, Plus, Shuffle, P
 const icons={Orbit,ExternalLink,Route,Check,Users,Plus,Shuffle,Play,RotateCcw,Monitor,MoveUpRight,Flag,Download,Trophy,CircleMinus,Maximize,Pause};
 import { activeLabels, defaults, MAPS, parseLabels, rangeLabels, type Config, type Frame, type MapId, type Result } from './core';
 import { Renderer } from './render';
-import {DisplayManager,currentDisplay,displayKey,popupFeatures,placePopup,askPopupFullscreen,enterDisplayFullscreen,enterGameFullscreen,controllerRoute,needsCompanion,settleDisplayDiscovery} from './display';
+import {DisplayManager,currentDisplay,displayKey,popupFeatures,placePopup,askPopupFullscreen,enterDisplayFullscreen,enterGameFullscreen,openDetachedDisplay,settleDisplayDiscovery} from './display';
 import './style.css';
 const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 const escape=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
@@ -16,7 +16,7 @@ const channel=new BroadcastChannel(`marble-studio-${session}`);
 const displays=new DisplayManager();
 let config:Config=structuredClone(defaults),results:Result[]=[];
 try{const v=JSON.parse(localStorage.getItem('marble-config')||'null');if(v&&MAPS.some(m=>m.id===v.map)&&[3200,4800,7200,10800].includes(v.length)&&[0.5,1,2,3].includes(v.speed)&&Array.isArray(v.labels)&&v.labels.every((s:unknown)=>typeof s==='string')&&Array.isArray(v.excluded)&&v.excluded.every((s:unknown)=>typeof s==='string')){parseLabels(v.labels.join('\n'));config={...defaults,...v};if(!v.version)config.speed=2;if((v.version??0)<3)config.length=({3200:4800,4800:7200,7200:10800} as Record<number,number>)[config.length]??config.length;}const h=JSON.parse(localStorage.getItem('marble-history')||'[]');if(Array.isArray(h))results=h.filter(r=>r&&typeof r.label==='string'&&typeof r.round==='number'&&typeof r.elapsed==='number'&&MAPS.some(m=>m.id===r.map)).slice(0,1000);}catch{/* A malformed saved preference falls back to the default. */}
-let frame:Frame|null=null;let renderer:Renderer;let round=(results[0]?.round??0)+1;let worker:{postMessage:(message:unknown)=>void};let popup:Window|null=null;let lastPopup=0,lastController=0,recordedRound=-1;let toastTimer:ReturnType<typeof setTimeout>;
+let frame:Frame|null=null;let renderer:Renderer;let round=(results[0]?.round??0)+1;let worker:{postMessage:(message:unknown)=>void};let popup:Window|null=null;let lastPopup=0,lastController=0,recordedRound=-1,gameWindowFullscreen=false;let toastTimer:ReturnType<typeof setTimeout>;
 function persist(){try{localStorage.setItem('marble-config',JSON.stringify({...config,version:3}));localStorage.setItem('marble-history',JSON.stringify(results));}catch{toast('브라우저 저장 공간이 부족해 설정을 저장하지 못했어요.');}if(isRemote)channel.postMessage({type:'control',command:{type:'settings',config}});}
 function toast(message:string){$('toast').textContent=message;$('toast').classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('visible'),4000);}
 function time(t:number){return `${String(Math.floor(t/60)).padStart(2,'0')}:${String(Math.floor(t%60)).padStart(2,'0')}`;}
@@ -25,8 +25,15 @@ if(isDisplay){
  document.title='MARBLE STUDIO — 게임 화면';document.body.classList.add('display-mode');$('app').innerHTML=`<header class="display-header"><a class="brand" aria-label="Marble Studio">${icon('orbit')} MARBLE<span>STUDIO</span></a><span id="connection">컨트롤러 연결 중</span></header><main class="display-stage">${stage()}</main><div id="toast" role="status"></div>`;
  renderer=new Renderer($('game'),config);refreshIcons();$('fullscreen').onclick=()=>fullscreen();
  displays.preferred=params.get('screen')||'auto';
- window.addEventListener('message',e=>{if(e.origin!==location.origin||e.source!==window.opener||e.data?.type!=='marble-fullscreen')return;displays.preferred=e.data.screen;void enterDisplayFullscreen(displays.target).catch(()=>{});});
- void displays.restoreGranted().then(()=>{if(params.get('fullscreen')==='1')void enterDisplayFullscreen(displays.target).catch(()=>{});});
+ let controllerWindow:Window|null=window.opener;
+ const notifyDisplayMode=()=>{if(controllerWindow&&!controllerWindow.closed)controllerWindow.postMessage({type:'marble-display-mode',fullscreen:!!document.fullscreenElement},location.origin);};
+ const enter=()=>{void enterDisplayFullscreen(displays.target).then(notifyDisplayMode).catch(notifyDisplayMode);};
+ document.addEventListener('fullscreenchange',notifyDisplayMode);
+ window.addEventListener('message',e=>{if(e.origin!==location.origin||!e.source||e.data?.session!==session||e.data?.type!=='marble-fullscreen')return;controllerWindow=e.source as Window;displays.preferred=e.data.screen;enter();});
+ void displays.restoreGranted().then(()=>{
+  if(controllerWindow&&!controllerWindow.closed)controllerWindow.postMessage({type:'marble-display-ready'},location.origin);
+  if(params.get('fullscreen')==='1')enter();
+ });
  channel.onmessage=e=>{const m=e.data;if(m.type==='state'){lastController=Date.now();if(m.config){config=m.config;renderer.setConfig(config);updateTrackText();}if(m.frame)receiveFrame(m.frame);$('connection').textContent='컨트롤러 연결됨';}};
  channel.postMessage({type:'hello'});setInterval(()=>{channel.postMessage({type:'heartbeat'});if(Date.now()-lastController>4000)$('connection').textContent='컨트롤러 연결 대기 · 메인 화면을 열어 주세요';},1000);
  document.addEventListener('keydown',e=>{if(e.code==='KeyF')fullscreen();});
@@ -57,7 +64,7 @@ if(isDisplay){
   channel.onmessage=e=>{
    const m=e.data;
    if(['hello','heartbeat','controller-hello','controller-heartbeat'].includes(m.type)){
-    lastPopup=Date.now();if(m.type==='hello'||m.type==='controller-hello')channel.postMessage({type:'state',config,frame,results});
+    lastPopup=Date.now();if(m.type==='hello'||m.type==='controller-hello')channel.postMessage({type:'state',config,frame,results});if(m.type==='hello'&&popup&&!popup.closed)askPopupFullscreen(popup,displays.target,session);
    }
    if(m.type==='control'){
     const command=m.command;
@@ -69,8 +76,7 @@ if(isDisplay){
     if(command.type!=='settings')engineWorker.postMessage(command);
    }
   };
-  setInterval(()=>{const connected=Date.now()-lastPopup<3000;$('connection').textContent=connected?'게임 화면 연결됨':'게임 화면 미연결';$('connectionDot').classList.toggle('connected',connected);channel.postMessage({type:'state',frame});},1000);
-  window.addEventListener('message',e=>{if(e.origin!==location.origin||e.source!==popup||e.data?.type!=='marble-fullscreen')return;displays.preferred=e.data.screen;void enterGameFullscreen(document.querySelector('.game-stage')!,displays.target).catch(()=>{});});
+  setInterval(()=>{const connected=Date.now()-lastPopup<3000;$('connection').textContent=connected?(gameWindowFullscreen?'게임 화면 연결됨 · 전체 화면':'게임 화면 연결됨'):'게임 화면 미연결';$('connectionDot').classList.toggle('connected',connected);channel.postMessage({type:'state',frame});},1000);
  }
  const updateDisplays=()=>{
   const select=$('displayTarget') as HTMLSelectElement;
@@ -85,18 +91,34 @@ if(isDisplay){
   try{const result=await settleDisplayDiscovery(displays.detect(),6000);if(result)toast(`${displays.screens.length}개 화면을 감지했어요. 게임용 디스플레이를 선택할 수 있어요.`);else toast('브라우저의 화면 감지 권한을 확인해 주세요. 기다리지 않고 게임 창을 열 수도 있어요.');}
   catch{toast('화면 감지 권한을 허용하면 다른 모니터에 자동으로 배치할 수 있어요. 수동으로 창을 옮겨도 사용할 수 있어요.');}
  };
- $('openDisplay').onclick=()=>{
-  if(isRemote&&window.opener&&!window.opener.closed){window.opener.focus();askPopupFullscreen(window.opener,displays.target);return;}
-  const current=displays.details?.currentScreen??currentDisplay(),target=displays.target;
-  // Fullscreen must be requested synchronously from THIS click, before any
-  // popup or awaited permission check consumes transient user activation.
-  const entering=enterGameFullscreen(document.querySelector('.game-stage')!,target);
-  if(needsCompanion(current,target,displays.screens.length)){
-   popup=window.open(controllerRoute(session),'marble-controller-'+session,popupFeatures(current,false));
-   if(popup)placePopup(popup,current);
-   else void entering.then(()=>document.exitFullscreen()).then(()=>toast('컨트롤러 창이 차단되었어요. 이 사이트의 팝업을 허용해 주세요.')).catch(()=>{});
+ const detachedHost={open:(url:string,name:string,features:string)=>window.open(url,name,features),place:placePopup,requestFullscreen:askPopupFullscreen};
+ window.addEventListener('message',e=>{
+  if(e.origin!==location.origin||e.source!==popup)return;
+  if(e.data?.type==='marble-display-ready'){
+   lastPopup=Date.now();askPopupFullscreen(popup!,displays.target,session);
   }
-  void entering.catch(()=>toast('전체 화면 전환을 허용하는 브라우저에서 다시 눌러 주세요.'));
+  if(e.data?.type==='marble-display-mode'){
+   lastPopup=Date.now();gameWindowFullscreen=!!e.data.fullscreen;
+   $('connection').textContent=gameWindowFullscreen?'게임 화면 연결됨 · 전체 화면':'게임 화면 연결됨';
+  }
+ });
+ $('openDisplay').onclick=()=>{
+  // Keep this controller tab and its engine exactly where they are. Reserve
+  // only a read-only game window while this click still has user activation.
+  const target=displays.target;
+  const previous=popup;
+  popup=openDetachedDisplay(session,target??currentDisplay(),popup,detachedHost);
+  if(!popup){toast('게임 창이 차단되었어요. 이 사이트의 팝업을 허용해 주세요.');return;}
+  if(previous!==popup)gameWindowFullscreen=false;
+  // Discovery can finish after opening, but never holds a blank window open.
+  // Reposition only the game window when the selected screen becomes known.
+  if(!target){
+   const opened=popup;
+   void settleDisplayDiscovery(displays.detect().catch(()=>null),6000).then(()=>{
+    if(opened.closed||popup!==opened||!displays.target)return;
+    placePopup(opened,displays.target);askPopupFullscreen(opened,displays.target,session);
+   });
+  }
  };
  document.querySelectorAll<HTMLButtonElement>('[data-map]').forEach(b=>b.onclick=()=>{if(locked())return;config.map=b.dataset.map as MapId;rebuild();});
  $('length').onchange=()=>{config.length=Number(($('length') as HTMLSelectElement).value);rebuild();};
@@ -162,7 +184,6 @@ function renderHistory(){
 }
 function fullscreen(){
  if(document.fullscreenElement){void document.exitFullscreen().catch(()=>{});return;}
- if(isRemote&&window.opener&&!window.opener.closed){window.opener.focus();askPopupFullscreen(window.opener,displays.target);return;}
  const element=isDisplay?document.documentElement:document.querySelector('.game-stage')!;
  void enterGameFullscreen(element,displays.target).catch(()=>toast('이 브라우저에서는 전체 화면을 사용할 수 없어요.'));
 }

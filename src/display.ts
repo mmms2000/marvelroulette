@@ -52,10 +52,10 @@ export function currentDisplay():DisplayGeometry {
 export function placePopup(popup:Window,target:DisplayGeometry){
  try{popup.moveTo(target.availLeft,target.availTop);popup.resizeTo(target.availWidth,target.availHeight);}catch{/* Some browsers only permit manual placement. */}
 }
-export function askPopupFullscreen(popup:Window,screen:DisplayGeometry|null){
- const message={type:'marble-fullscreen',screen:screen?displayKey(screen):'auto'};
+export function askPopupFullscreen(popup:Window,screen:DisplayGeometry|null,session:string){
+ const message={type:'marble-fullscreen',session,screen:screen?displayKey(screen):'auto'};
  try{popup.postMessage(message,{targetOrigin:location.origin,delegate:'fullscreen'} as WindowPostMessageOptions&{delegate:string});}
- catch{popup.postMessage(message,location.origin);}
+ catch{try{popup.postMessage(message,location.origin);}catch{/* A window may close while the message is being sent. */}}
 }
 export function enterDisplayFullscreen(screen:DetailedDisplay|null){return enterGameFullscreen(document.documentElement,screen);}
 export function enterGameFullscreen(element:Element,screen:DetailedDisplay|null){
@@ -73,5 +73,15 @@ export function settleDisplayDiscovery<T>(request:Promise<T>,timeoutMs=2000):Pro
  });
 }
 
-export function controllerRoute(session:string){return '/?'+new URLSearchParams({session,controller:'remote'});}
-export function needsCompanion(current:DisplayGeometry,target:DisplayGeometry|null,screenCount:number){return screenCount>1&&!!target&&(current.left!==target.left||current.top!==target.top);}
+export interface DetachedDisplayHost {
+ open:(url:string,name:string,features:string)=>Window|null;
+ place:(popup:Window,target:DisplayGeometry)=>void;
+ requestFullscreen:(popup:Window,target:DisplayGeometry,session:string)=>void;
+}
+/** Only the dedicated /display window is opened, placed and asked to go
+ * fullscreen. The original controller document is never fullscreened. */
+export function openDetachedDisplay(session:string,target:DisplayGeometry,previous:Window|null,host:DetachedDisplayHost):Window|null{
+ const popup=previous&&!previous.closed?previous:host.open(displayRoute(session,target),'marble-display-'+session,popupFeatures(target));
+ if(!popup)return null;
+ host.place(popup,target);popup.focus();host.requestFullscreen(popup,target,session);return popup;
+}
