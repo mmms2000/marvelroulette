@@ -12,3 +12,21 @@
 @media(max-width:1100px){.top-right>.connection{display:none}#displayTarget{max-width:180px}}
 @media(max-width:760px){.topbar{height:auto;min-height:72px;flex-wrap:wrap;gap:12px;padding-top:14px;padding-bottom:14px}.top-right{width:100%;display:grid;grid-template-columns:auto 1fr auto;gap:7px}#displayTarget{max-width:100%;min-width:0;min-height:36px;font-size:11px;padding-left:8px}.top-right .button{padding:8px;font-size:10px}}
 .game-stage:fullscreen #nextRound{display:none}.game-stage:fullscreen .stage-caption{left:65px}.game-stage:fullscreen .stage-caption>span:first-child{font-size:50px}
+
+/* Keep the capture composition stable when its window changes size. */
+.broadcast-mode{background:#000;overflow:hidden;cursor:none}
+.broadcast-mode #app{height:100dvh;display:grid;place-items:center}
+.broadcast-mode .display-header{display:none}
+.broadcast-mode .display-stage{position:relative;width:min(100vw,177.777778dvh);height:auto!important;aspect-ratio:16/9;border:0;border-radius:0;margin:0;overflow:hidden}
+.broadcast-mode .stage-actions .icon-button,.broadcast-mode .display-hint,.broadcast-mode #toast{display:none}
+.signal-lost{position:fixed;inset:0;z-index:10;display:grid;place-items:center;background:#141b20;color:#aab9c0;font-size:clamp(18px,3vw,40px)}
+.broadcast-dialog{color:#e9eeed;background:#182124;border:1px solid #ffffff25;border-radius:14px;padding:30px;max-width:620px;width:calc(100% - 32px);max-height:90dvh;overflow:auto;box-shadow:0 20px 90px #0009}
+.broadcast-dialog::backdrop{background:#000a}
+.broadcast-dialog h2{font-size:23px;margin:14px 0}
+.broadcast-dialog p,.broadcast-dialog li{font-size:13px;line-height:1.9;color:#aabbb4}
+.broadcast-dialog ol{padding-left:21px}
+.broadcast-dialog li{padding:8px 0}
+.broadcast-dialog strong{color:#e9eeed}
+.broadcast-dialog .dialog-close{float:right;font-size:24px}
+#broadcastConnection{color:var(--accent);font-size:12px}
+.broadcast-note{border-top:1px solid #ffffff16;padding-top:16px}

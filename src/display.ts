@@ -85,3 +85,12 @@ export function openDetachedDisplay(session:string,target:DisplayGeometry,previo
  if(!popup)return null;
  host.place(popup,target);popup.focus();host.requestFullscreen(popup,target,session);return popup;
 }
+
+/** Keep capture in the controller browser, rather than an isolated OBS profile. */
+export function broadcastRoute(session:string){
+ return `/display?${new URLSearchParams({session,output:'broadcast'})}`;
+}
+export function openBroadcastDisplay(session:string,previous:Window|null,open:DetachedDisplayHost['open']):Window|null{
+ const popup=previous&&!previous.closed?previous:open(broadcastRoute(session),'marble-broadcast-'+session,'popup=yes,width=1280,height=720');
+ popup?.focus();return popup;
+}

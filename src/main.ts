@@ -2,7 +2,7 @@ import { createIcons, Orbit, ExternalLink, Route, Check, Users, Plus, Shuffle, P
 const icons={Orbit,ExternalLink,Route,Check,Users,Plus,Shuffle,Play,RotateCcw,Monitor,MoveUpRight,Flag,Download,Trophy,CircleMinus,Maximize,Pause};
 import { activeLabels, defaults, MAPS, parseLabels, rangeLabels, type Config, type Frame, type MapId, type Result } from './core';
 import { Renderer } from './render';
-import {DisplayManager,currentDisplay,displayKey,popupFeatures,placePopup,askPopupFullscreen,enterDisplayFullscreen,enterGameFullscreen,openDetachedDisplay,settleDisplayDiscovery} from './display';
+import {DisplayManager,currentDisplay,displayKey,popupFeatures,placePopup,askPopupFullscreen,enterDisplayFullscreen,enterGameFullscreen,openDetachedDisplay,openBroadcastDisplay,settleDisplayDiscovery} from './display';
 import './style.css';
 const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 const escape=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
@@ -10,19 +10,21 @@ const icon=(name:string)=>`<i data-lucide="${name}"></i>`;
 function refreshIcons(){createIcons({icons,attrs:{'stroke-width':1.7}});}
 const isDisplay=location.pathname==='/display';
 const params=new URLSearchParams(location.search);const session=params.get('session')||crypto.randomUUID();
+const isBroadcast=isDisplay&&params.get('output')==='broadcast';
 const isRemote=!isDisplay&&params.get('controller')==='remote';
 if(!isDisplay){params.set('session',session);history.replaceState(null,'',`${location.pathname}?${params}`);}
 const channel=new BroadcastChannel(`marble-studio-${session}`);
 const displays=new DisplayManager();
 let config:Config=structuredClone(defaults),results:Result[]=[];
 try{const v=JSON.parse(localStorage.getItem('marble-config')||'null');if(v&&MAPS.some(m=>m.id===v.map)&&[3200,4800,7200,10800].includes(v.length)&&[0.5,1,2,3].includes(v.speed)&&Array.isArray(v.labels)&&v.labels.every((s:unknown)=>typeof s==='string')&&Array.isArray(v.excluded)&&v.excluded.every((s:unknown)=>typeof s==='string')){parseLabels(v.labels.join('\n'));config={...defaults,...v};if(!v.version)config.speed=2;if((v.version??0)<3)config.length=({3200:4800,4800:7200,7200:10800} as Record<number,number>)[config.length]??config.length;}const h=JSON.parse(localStorage.getItem('marble-history')||'[]');if(Array.isArray(h))results=h.filter(r=>r&&typeof r.label==='string'&&typeof r.round==='number'&&typeof r.elapsed==='number'&&MAPS.some(m=>m.id===r.map)).slice(0,1000);}catch{/* A malformed saved preference falls back to the default. */}
-let frame:Frame|null=null;let renderer:Renderer;let round=(results[0]?.round??0)+1;let worker:{postMessage:(message:unknown)=>void};let popup:Window|null=null;let lastPopup=0,lastController=0,recordedRound=-1,gameWindowFullscreen=false;let toastTimer:ReturnType<typeof setTimeout>;
+let frame:Frame|null=null;let renderer:Renderer;let round=(results[0]?.round??0)+1;let worker:{postMessage:(message:unknown)=>void};let popup:Window|null=null;let lastPopup=0,lastController=0,recordedRound=-1,gameWindowFullscreen=false;let broadcastPopup:Window|null=null,lastBroadcast=0;let toastTimer:ReturnType<typeof setTimeout>;
 function persist(){try{localStorage.setItem('marble-config',JSON.stringify({...config,version:3}));localStorage.setItem('marble-history',JSON.stringify(results));}catch{toast('브라우저 저장 공간이 부족해 설정을 저장하지 못했어요.');}if(isRemote)channel.postMessage({type:'control',command:{type:'settings',config}});}
 function toast(message:string){$('toast').textContent=message;$('toast').classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('visible'),4000);}
 function time(t:number){return `${String(Math.floor(t/60)).padStart(2,'0')}:${String(Math.floor(t%60)).padStart(2,'0')}`;}
 const stage=()=>`<div class="stage-head"><div><span class="live-dot"></span><span id="stageStatus">READY TO ROLL</span></div><div class="stage-actions"><span id="stageRound">ROUND ${String(round).padStart(2,'0')}</span><button class="icon-button" id="fullscreen" aria-label="게임 화면 전체 화면">${icon('maximize')}</button></div></div><canvas id="game" aria-label="구슬 레이스 게임 화면"></canvas><div class="stage-caption"><span id="trackTitle">SWITCHBACK</span><span id="trackMeta">LONG COURSE · 4,800 M</span></div><div class="countdown" id="countdown" hidden></div><div id="winnerOverlay" class="winner-overlay" hidden><div class="winner-card"><span class="eyebrow">THE WINNER IS</span><div class="winner-medal">${icon('trophy')}</div><strong id="winnerLabel"></strong><p id="winnerDescription"></p>${!isDisplay?`<button id="nextRound" class="button primary">${icon('circle-minus')} 우승 번호 제외하고 다음 경기</button>`:'<p class="display-hint">다음 경기를 기다리고 있어요</p>'}</div></div><div class="stage-bottom"><span id="stageParticipants">100 MARBLES</span><div class="stage-progress"><i id="progressBar"></i></div><span id="elapsed">00:00</span></div>`;
 if(isDisplay){
- document.title='MARBLE STUDIO — 게임 화면';document.body.classList.add('display-mode');$('app').innerHTML=`<header class="display-header"><a class="brand" aria-label="Marble Studio">${icon('orbit')} MARBLE<span>STUDIO</span></a><span id="connection">컨트롤러 연결 중</span></header><main class="display-stage">${stage()}</main><div id="toast" role="status"></div>`;
+ document.title=isBroadcast?'MARBLE STUDIO — ProPresenter 송출':'MARBLE STUDIO — 게임 화면';if(isBroadcast)document.body.classList.add('broadcast-mode');document.body.classList.add('display-mode');$('app').innerHTML=`<header class="display-header"><a class="brand" aria-label="Marble Studio">${icon('orbit')} MARBLE<span>STUDIO</span></a><span id="connection">컨트롤러 연결 중</span></header><main class="display-stage">${stage()}</main><div id="toast" role="status"></div>`;
+ if(isBroadcast)$('app').insertAdjacentHTML('beforeend','<div id="signalLost" class="signal-lost" role="status">컨트롤러 연결 대기</div>');
  renderer=new Renderer($('game'),config);refreshIcons();$('fullscreen').onclick=()=>fullscreen();
  displays.preferred=params.get('screen')||'auto';
  let controllerWindow:Window|null=window.opener;
@@ -32,10 +34,10 @@ if(isDisplay){
  window.addEventListener('message',e=>{if(e.origin!==location.origin||!e.source||e.data?.session!==session||e.data?.type!=='marble-fullscreen')return;controllerWindow=e.source as Window;displays.preferred=e.data.screen;enter();});
  void displays.restoreGranted().then(()=>{
   if(controllerWindow&&!controllerWindow.closed)controllerWindow.postMessage({type:'marble-display-ready'},location.origin);
-  if(params.get('fullscreen')==='1')enter();
+  if(!isBroadcast&&params.get('fullscreen')==='1')enter();
  });
- channel.onmessage=e=>{const m=e.data;if(m.type==='state'){lastController=Date.now();if(m.config){config=m.config;renderer.setConfig(config);updateTrackText();}if(m.frame)receiveFrame(m.frame);$('connection').textContent='컨트롤러 연결됨';}};
- channel.postMessage({type:'hello'});setInterval(()=>{channel.postMessage({type:'heartbeat'});if(Date.now()-lastController>4000)$('connection').textContent='컨트롤러 연결 대기 · 메인 화면을 열어 주세요';},1000);
+ channel.onmessage=e=>{const m=e.data;if(m.type==='state'){lastController=Date.now();if(isBroadcast)$('signalLost').hidden=true;if(m.config){config=m.config;renderer.setConfig(config);updateTrackText();}if(m.frame)receiveFrame(m.frame);$('connection').textContent='컨트롤러 연결됨';}};
+ channel.postMessage({type:'hello',output:isBroadcast?'broadcast':'display'});setInterval(()=>{channel.postMessage({type:'heartbeat',output:isBroadcast?'broadcast':'display'});if(Date.now()-lastController>4000){$('connection').textContent='컨트롤러 연결 대기 · 메인 화면을 열어 주세요';if(isBroadcast)$('signalLost').hidden=false;}},1000);
  document.addEventListener('keydown',e=>{if(e.code==='KeyF')fullscreen();});
 }else{
  $('app').innerHTML=`<header class="topbar"><a class="brand" href="/">${icon('orbit')} MARBLE<span>STUDIO</span><small>마블 룰렛</small></a><div class="top-right"><span class="connection"><i id="connectionDot"></i><span id="connection">게임 화면 미연결</span></span><button class="button secondary detect-button" id="detectDisplays" title="연결된 모니터 감지">${icon('monitor')} 화면 감지</button><select id="displayTarget" aria-label="게임용 디스플레이"><option value="auto">다른 모니터 자동 선택</option></select><button class="button secondary" id="openDisplay">${icon('external-link')} 게임 화면 띄우기</button></div></header>
@@ -46,9 +48,16 @@ if(isDisplay){
  <div class="excluded-head"><label for="excludeInput">제외 번호 / 이름</label><button id="restoreAll" class="text-button">모두 복원</button></div><div class="exclude-field"><input id="excludeInput" placeholder="예: 7, 24, 88"/><button id="applyExclude" class="icon-button" aria-label="참가자 제외">${icon('plus')}</button></div><div id="excludedChips" class="chips"></div><label class="toggle-row"><span>다음 경기에서 우승자 자동 제외</span><input id="autoExclude" type="checkbox" role="switch"/><span class="switch"></span></label></section>
  <section class="control-section playback-section"><label class="toggle-row"><span>구슬 번호 표시</span><input id="showLabels" type="checkbox" role="switch"/><span class="switch"></span></label></section>
  </div><div class="footer-dock"><div class="footer-speed"><div class="field-line"><label for="speed">재생 속도</label><select id="speed"><option value="0.5">0.5× 느리게</option><option value="1">1× 천천히</option><option value="2">2× 기본 · 빠르게</option><option value="3">3× 아주 빠르게</option></select></div></div><div class="control-footer"><button id="shuffle" class="button secondary" title="출발 위치 섞기">${icon('shuffle')} 섞기</button><button id="start" class="button primary">${icon('play')} 경기 시작</button><button id="reset" class="icon-button" title="경기 초기화" aria-label="경기 초기화">${icon('rotate-ccw')}</button></div><p class="keyboard-hint"><kbd>Space</kbd> 시작 / 일시정지 <span>·</span> <kbd>F</kbd> 전체 화면</p></div></aside>
- <div class="main-area"><div class="preview-title"><div><span class="eyebrow">LIVE PREVIEW</span><h2>행운이 굴러가는 중<span>.</span></h2></div><span class="preview-tag">${icon('monitor')} 게임 화면 미리보기</span></div><section class="game-stage">${stage()}</section><div class="under-stage"><span>${icon('move-up-right')} 별도 게임 화면을 다른 모니터로 옮겨 보세요.</span><span>설정은 여기서, 레이스는 큰 화면에서.</span></div>
+ <div class="main-area"><div class="preview-title"><div><span class="eyebrow">LIVE PREVIEW</span><h2>행운이 굴러가는 중<span>.</span></h2></div><button class="button secondary" id="broadcastSetup">${icon('monitor')} ProPresenter 송출</button></div><section class="game-stage">${stage()}</section><div class="under-stage"><span>${icon('move-up-right')} 별도 게임 화면을 다른 모니터로 옮겨 보세요.</span><span>설정은 여기서, 레이스는 큰 화면에서.</span></div>
  <section class="history-section"><div class="history-heading"><h2>${icon('flag')} 추첨 기록 <span id="historyCount">0</span></h2><button id="export" class="text-button">${icon('download')} CSV 내보내기</button></div><div id="historyList"></div></section><footer class="app-footer"><span>MARBLE STUDIO</span><span>LET LUCK TAKE ITS COURSE.</span><span>최대 999명 · ${MAPS.length}개의 트랙</span></footer></div></main><div id="toast" role="status" aria-live="polite"></div>`;
+ $('app').insertAdjacentHTML('beforeend',`<dialog id="broadcastDialog" class="broadcast-dialog" aria-labelledby="broadcastHeading"><form method="dialog"><button class="icon-button dialog-close" aria-label="송출 설정 닫기">×</button></form><span class="eyebrow">LIVE VIDEO OUTPUT</span><h2 id="broadcastHeading">ProPresenter로 게임 보내기</h2><p>컨트롤러는 여기에 두고, 16:9 게임 전용 창을 실시간 영상으로 연결합니다.</p><button id="openBroadcast" class="button primary">${icon('external-link')} 송출 창 열기</button><p id="broadcastConnection" role="status">송출 창 미연결</p><ol><li><strong>게임 창 준비</strong><br/>위 버튼으로 송출 창을 열고 이 컨트롤러를 유지해 주세요.</li><li><strong>OBS에서 게임 창 캡처</strong><br/>새 장면에 macOS 화면 캡처 → 윈도우 캡처를 추가하고 <b>MARBLE STUDIO — ProPresenter 송출</b> 창만 선택합니다. 커서는 숨기고 영상 영역을 1920×1080 화면에 맞춰 주세요.</li><li><strong>OBS에서 NDI로 보내기</strong><br/>NDI 플러그인의 출력 설정에서 전용 장면을 내보내고 소스 이름을 <b>MARBLE STUDIO</b>로 지정합니다.</li><li><strong>ProPresenter에서 받기</strong><br/>설정 → Inputs → 비디오 입력 추가 → NDI에서 해당 소스를 선택합니다. 다른 컴퓨터에서 받을 때는 같은 네트워크에 연결해 주세요.</li></ol><p class="broadcast-note">OBS는 이 창을 직접 캡처해 주세요. OBS 브라우저 소스에 URL만 붙이면 컨트롤러와 연결되지 않습니다. NDI가 없다면 같은 컴퓨터에서는 OBS 가상 카메라를 비디오 입력으로 사용할 수도 있습니다.</p></dialog>`);
  renderer=new Renderer($('game'),config);refreshIcons();
+ $('broadcastSetup').onclick=()=>($('broadcastDialog') as HTMLDialogElement).showModal();
+ $('openBroadcast').onclick=()=>{
+  broadcastPopup=openBroadcastDisplay(session,broadcastPopup,(url,name,features)=>window.open(url,name,features));
+  if(!broadcastPopup)toast('송출 창이 차단되었어요. 이 사이트의 팝업을 허용해 주세요.');
+ };
+ setInterval(()=>{$('broadcastConnection').textContent=Date.now()-lastBroadcast<3000?'송출 창 연결됨 · 16:9 게임 전용 화면':'송출 창 미연결 · 송출 창과 컨트롤러를 열어 주세요';},1000);
  if(isRemote){
   worker={postMessage:command=>{if(Date.now()-lastController>4000){toast('게임 화면과 연결을 확인해 주세요.');return;}channel.postMessage({type:'control',command});}};
   channel.onmessage=e=>{const m=e.data;if(m.type==='state'){
@@ -64,7 +73,7 @@ if(isDisplay){
   channel.onmessage=e=>{
    const m=e.data;
    if(['hello','heartbeat','controller-hello','controller-heartbeat'].includes(m.type)){
-    lastPopup=Date.now();if(m.type==='hello'||m.type==='controller-hello')channel.postMessage({type:'state',config,frame,results});if(m.type==='hello'&&popup&&!popup.closed)askPopupFullscreen(popup,displays.target,session);
+    if(m.output==='broadcast')lastBroadcast=Date.now();else lastPopup=Date.now();if(m.type==='hello'||m.type==='controller-hello')channel.postMessage({type:'state',config,frame,results});if(m.type==='hello'&&m.output!=='broadcast'&&popup&&!popup.closed)askPopupFullscreen(popup,displays.target,session);
    }
    if(m.type==='control'){
     const command=m.command;

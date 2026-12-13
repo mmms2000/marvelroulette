@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {chooseDisplay,displayKey,popupFeatures,displayRoute,settleDisplayDiscovery,openDetachedDisplay,type DisplayGeometry} from './display';
+import {chooseDisplay,displayKey,popupFeatures,displayRoute,settleDisplayDiscovery,openDetachedDisplay,openBroadcastDisplay,broadcastRoute,type DisplayGeometry} from './display';
 const laptop:DisplayGeometry={left:0,top:0,width:1440,height:900,availLeft:0,availTop:25,availWidth:1440,availHeight:850,label:'Laptop',isPrimary:true,isInternal:true};
 const external:DisplayGeometry={left:-2560,top:-200,width:2560,height:1440,availLeft:-2560,availTop:-175,availWidth:2560,availHeight:1390,label:'Projector',isInternal:false};
 test('auto placement prefers the other external monitor',()=>assert.equal(chooseDisplay([laptop,external],laptop),external));
@@ -36,4 +36,20 @@ test('single-monitor launch still creates a separate game window',()=>{
 test('a closed game window is replaced; blocked popup never requests controller fullscreen',()=>{
  const closed={closed:true} as Window;let requests=0;
  assert.equal(openDetachedDisplay('session',external,closed,{open:()=>null,place:()=>{throw Error('must not place a blocked window');},requestFullscreen:()=>{requests++;}}),null);assert.equal(requests,0);
+});
+
+test('broadcast capture shares the controller session without automatic fullscreen or screen placement',()=>{
+ const url=new URL(broadcastRoute('한글 & session'),'https://example.com');
+ assert.equal(url.pathname,'/display');assert.equal(url.searchParams.get('session'),'한글 & session');
+ assert.equal(url.searchParams.get('output'),'broadcast');assert.equal(url.searchParams.get('fullscreen'),null);
+ let focused=0;const game={closed:false,focus:()=>focused++} as unknown as Window;
+ const result=openBroadcastDisplay('session',null,(route,name,features)=>{
+  assert.equal(route,broadcastRoute('session'));assert.equal(name,'marble-broadcast-session');assert.ok(!features.includes('fullscreen'));return game;
+ });
+ assert.equal(result,game);assert.equal(focused,1);
+ assert.equal(openBroadcastDisplay('session',game,()=>{throw Error('must reuse capture window');}),game);
+ assert.equal(focused,2);
+});
+test('blocked or closed broadcast windows can be safely retried',()=>{
+ assert.equal(openBroadcastDisplay('session',{closed:true} as Window,()=>null),null);
 });
